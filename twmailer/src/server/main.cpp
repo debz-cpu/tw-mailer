@@ -38,6 +38,8 @@ void handleList(int sock);
 void handleRead(int sock);
 void handleDel(int sock);
 bool isValidUsername(const std::string &name);
+std::vector<int> getMailNumbers(const std::string &folder);
+
 
 int main(int argc, char *argv[])
 {
@@ -244,9 +246,9 @@ bool isValidUsername(const std::string &name)
    return true;
 }
 
+/////////////////////////////////////////////////////////
 void handleSend(int sock)
 {
-
    std::string sender, receiver, subject;
    if (!readline(sock, sender))
       return;
@@ -254,6 +256,7 @@ void handleSend(int sock)
       return;
    if (!readline(sock, subject))
       return;
+
    std::string body;
    std::string line;
    while (true)
@@ -266,9 +269,12 @@ void handleSend(int sock)
       }
       body += line + "\n";
    }
+
    /// Validation check
    if (!isValidUsername(sender) || !isValidUsername(receiver) || subject.size() > 80)
    {
+      printf("SEND rejected: sender='%s' receiver='%s' subject length=%zu\n",
+             sender.c_str(), receiver.c_str(), subject.size());
       if (send(sock, "ERR\n", 4, 0) == -1)
       {
          perror("send answer failed");
@@ -286,6 +292,7 @@ void handleSend(int sock)
       }
       return;
    }
+
    std::string userDir = spoolDir + "/" + receiver;
    if (mkdir(userDir.c_str(), 0700) == -1 && errno != EEXIST)
    {
@@ -296,6 +303,7 @@ void handleSend(int sock)
       }
       return;
    }
+
    //// file name and path
    int i = 1;
    std::string filePath;
@@ -313,7 +321,7 @@ void handleSend(int sock)
    std::ofstream out(filePath);
    if (!out)
    {
-      perror("open mail file failed");
+      perror("open file failed");
       if (send(sock, "ERR\n", 4, 0) == -1)
       {
          perror("send answer failed");
@@ -322,29 +330,16 @@ void handleSend(int sock)
    }
 
    out << sender << "\n"
-       << receiver << "\n"
        << subject << "\n"
        << body;
    out.close();
-   /////
-   if (!out)
-   {
-      perror("write mail file failed");
-      if (send(sock, "ERR\n", 4, 0) == -1)
-      {
-         perror("send answer failed");
-      }
-      return;
-   }
-
-   printf("SEND from '%s' to '%s' | Subject: '%s'\nBody:\n%s",
-          sender.c_str(), receiver.c_str(), subject.c_str(), body.c_str());
 
    if (send(sock, "OK\n", 3, 0) == -1)
    {
       perror("send answer failed");
    }
 }
+
 ///////////////////////////////////////////////////////////////
 void handleList(int sock)
 {
@@ -501,7 +496,7 @@ void *clientCommunication(void *data)
 
    return NULL;
 }
-
+///////////////////////////////////
 void signalHandler(int sig)
 {
    if (sig == SIGINT)
