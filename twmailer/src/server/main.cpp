@@ -15,6 +15,7 @@
 #include <vector>
 #include <dirent.h>
 #include <algorithm>
+#include <ldap.h> // LDAP login against the FH directory
 
 ////////////////////////////////////////////////
 /*Global variables to handle the socket and the abort signal*/
@@ -43,6 +44,7 @@ void handleSend(int sock);
 void handleList(int sock);
 void handleRead(int sock);
 void handleDel(int sock);
+
 
 int main(int argc, char *argv[])
 {
@@ -282,6 +284,57 @@ bool isValidNumber(const std::string &text)
 }
 
 ///////////////////////////////////////////////////////////////
+// LDAP LOGIN: asks the FH directory whether username + password are correct
+// (based on the teacher's myldap.cpp, without the search part)
+bool ldapLogin(const std::string &username, const std::string &password)
+{
+   // never trust the client:
+   // - only a-z0-9, max 8 -> no strange characters in the DN (LDAP injection)
+   // - empty password = "anonymous bind" -> LDAP would answer SUCCESS!
+   if (!isValidUsername(username) || password.empty())
+   {
+      return false;
+   }
+
+   // 1. create the LDAP handle (no network traffic yet)
+   LDAP *ldapHandle = NULL;
+   if (ldap_initialize(&ldapHandle, "ldap://ldap.technikum-wien.at:389") != LDAP_SUCCESS)
+   {
+      fprintf(stderr, "ldap_initialize failed\n");
+      return false;
+   }
+
+   // 2. LDAP version 3 + switch the connection to TLS (password encrypted on the way)
+   int version = LDAP_VERSION3;
+   if (ldap_set_option(ldapHandle, LDAP_OPT_PROTOCOL_VERSION, &version) != LDAP_OPT_SUCCESS ||
+       ldap_start_tls_s(ldapHandle, NULL, NULL) != LDAP_SUCCESS)
+   {
+      fprintf(stderr, "LDAP setup / TLS failed\n");
+      ldap_unbind_ext_s(ldapHandle, NULL, NULL);
+      return false;
+   }
+
+   // 3. bind = log in as this user. Success = password is correct.
+   std::string bindDn = "uid=" + username + ",ou=people,dc=technikum-wien,dc=at";
+   BerValue cred;
+   cred.bv_val = (char *)password.c_str();
+   cred.bv_len = password.size();
+
+   int rc = ldap_sasl_bind_s(ldapHandle, bindDn.c_str(), LDAP_SASL_SIMPLE, &cred, NULL, NULL, NULL);
+
+   // 4. always close the connection (also on wrong password)
+   ldap_unbind_ext_s(ldapHandle, NULL, NULL);
+
+   if (rc != LDAP_SUCCESS)
+   {
+      fprintf(stderr, "LDAP bind for '%s' failed: %s\n", username.c_str(), ldap_err2string(rc));
+      return false;
+   }
+   return true;
+}
+
+
+///////////////////////////////////////////////////////////////
 // Creates ONE folder with permission 0700 (only the server user).
 // "Already exists" (EEXIST) is fine and counts as success.
 bool ensureDir(const std::string &path)
@@ -390,6 +443,34 @@ bool getMailPath(const std::string &username, const std::string &numberText, std
    // message numbers start at 1, vector positions start at 0
    filePath = inbox + "/" + std::to_string(nums[msgNumber - 1]);
    return true;
+}
+
+///////////////////////////////////////////////////////////////
+// LOGIN: <username> <password>  ->  OK / ERR
+void handleLogin(int sock, std::string &loggedInUser)
+{
+   // read both lines first, so the protocol stays in sync even on error
+   std::string username, password;
+   if (!readline(sock, username))
+   {
+      return;
+   }
+   if (!readline(sock, password))
+   {
+      return;
+   }
+
+   if (ldapLogin(username, password))
+   {
+      loggedInUser = username; // remember who this client is (session)
+      printf("LOGIN ok: '%s'\n", username.c_str());
+      sendAnswer(sock, "OK\n");
+   }
+   else
+   {
+      printf("LOGIN failed: '%s'\n", username.c_str());
+      sendAnswer(sock, "ERR\n");
+   }
 }
 
 ///////////////////////////////////////////////////////////////
@@ -592,6 +673,7 @@ void *clientCommunication(void *data)
 {
    int *current_socket = (int *)data;
    std::string line;
+   std::string loggedInUser; // empty = not logged in yet (one per client, NOT global -> threads later)
 
    do
    {
@@ -605,6 +687,10 @@ void *clientCommunication(void *data)
       if (line == "QUIT")
       {
          break;
+      }      
+      else if (line == "LOGIN")
+      {
+         handleLogin(*current_socket, loggedInUser);
       }
       else if (line == "SEND")
       {
