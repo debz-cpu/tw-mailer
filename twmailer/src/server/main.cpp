@@ -15,6 +15,8 @@
 #include <vector>
 #include <dirent.h>
 #include <algorithm>
+#include <openssl/evp.h>  // AES-256-GCM (encryption of stored mails)
+#include <openssl/rand.h> // RAND_bytes (random IV per mail)
 
 ////////////////////////////////////////////////
 /*Global variables to handle the socket and the abort signal*/
@@ -23,12 +25,14 @@ int abortRequested = 0;
 int create_socket = -1;
 int new_socket = -1;
 std::string spoolDir;
+unsigned char mailKey[32]; // 32-byte AES key, loaded at start from the environment variable TWMAILER_KEY
 
 ////////////////////////////////////////////////
 void *clientCommunication(void *data);
 void signalHandler(int sig);
 
 // helpers
+bool loadKeyFromEnv();
 bool readline(int sock, std::string &line);
 void sendAnswer(int sock, const std::string &text);
 bool isValidUsername(const std::string &name);
@@ -37,6 +41,7 @@ bool ensureDir(const std::string &path);
 bool saveMail(const std::string &folder, const std::string &content);
 std::vector<int> getMailNumbers(const std::string &folder);
 bool getMailPath(const std::string &username, const std::string &numberText, std::string &filePath);
+
 
 // command handlers
 void handleSend(int sock);
@@ -72,6 +77,13 @@ int main(int argc, char *argv[])
       return EXIT_FAILURE;
    }
    spoolDir = argv[2];
+   
+      // the server refuses to start without a valid key:
+   // it must never store mails unencrypted by accident
+   if (!loadKeyFromEnv())
+   {
+      return EXIT_FAILURE;
+   }
 
    socklen_t addrlen;
    struct sockaddr_in address, cliaddress;
@@ -278,6 +290,37 @@ bool isValidNumber(const std::string &text)
       }
    }
 
+   return true;
+}
+///////////////////////////////////////////////////////////////
+// Reads TWMAILER_KEY (64 hex characters = 32 bytes) into mailKey.
+// The key is never in the code or the repo.
+bool loadKeyFromEnv()
+{
+   const char *hex = getenv("TWMAILER_KEY");
+   if (hex == NULL)
+   {
+      std::cerr << "Error: environment variable TWMAILER_KEY is not set.\n";
+      return false;
+   }
+
+   std::string keyHex = hex;
+   if (keyHex.size() != 64)
+   {
+      std::cerr << "Error: TWMAILER_KEY must be exactly 64 hex characters (32 bytes)\n";
+      return false;
+   }
+
+   for (int i = 0; i < 32; i++)
+   {
+      std::string byteText = keyHex.substr(i * 2, 2); // e.g. "a3"
+      if (!isxdigit((unsigned char)byteText[0]) || !isxdigit((unsigned char)byteText[1]))
+      {
+         std::cerr << "Error: TWMAILER_KEY contains non-hex characters\n";
+         return false;
+      }
+      mailKey[i] = (unsigned char)std::stoi(byteText, nullptr, 16);
+   }
    return true;
 }
 
